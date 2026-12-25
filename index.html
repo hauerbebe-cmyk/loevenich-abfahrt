@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<!-- MIT-Lizenz. Fahrplandaten: Transitous (https://transitous.org/sources/) -->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lövenich">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b2265">
+<title>Lövenich Richtung Köln</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html{background:#0b2265;color:#fff;font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
+body{min-height:100dvh;max-width:640px;margin:auto;display:flex;flex-direction:column;
+ padding:calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 16px);font-variant-numeric:tabular-nums}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding-bottom:14px;border-bottom:2px solid #fff}
+h1{font-size:20px}
+header span{color:#c3cff2;font-size:15px;font-weight:400}
+#clock{font-size:20px;font-weight:700}
+#hero{padding:32px 0 28px}
+.big{font-size:clamp(52px,17vw,92px);font-weight:700;line-height:1;letter-spacing:-.03em}
+.now .big{color:#ffd84d}
+.lead{font-size:20px;margin-bottom:6px}
+.train{display:flex;align-items:center;gap:12px;margin-top:22px;font-size:20px}
+.badge{flex:none;width:52px;text-align:center;padding:4px 0;border-radius:99px;font-weight:700;font-size:16px;border:1.5px solid #fff}
+.S12{background:#4db857;color:#06210a}.S19{background:#00658e}
+.dest{flex:1;min-width:0}
+.sub{display:block;color:#c3cff2;font-size:15px;margin-top:2px}
+.time{text-align:right;font-weight:700}
+.time s{color:#c3cff2;font-weight:400;margin-right:6px}
+.late{color:#ffd84d}
+ul{list-style:none;padding:0;border-top:1px solid #4a62ab}
+li{border-bottom:1px solid #4a62ab;padding:14px 0}
+li .train{margin:0;font-size:18px}
+.gone{opacity:.65}
+#msg{padding:12px 0;color:#ffd84d;font-size:16px}
+#msg:empty{display:none}
+footer{margin-top:auto;padding-top:24px;color:#c3cff2;font-size:13px;line-height:1.6}
+a{color:inherit}
+</style>
+</head>
+<body>
+<header><h1>Lövenich <span>Richtung Köln</span></h1><div id="clock"></div></header>
+<p id="msg" role="status"></p>
+<main><section id="hero"><p class="lead">Lade Abfahrten …</p></section><ul id="list" hidden></ul></main>
+<footer><span id="stand"></span><br>Daten: <a href="https://transitous.org/sources/">Transitous</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a><span id="repo"></span></footer>
+<script>
+// ---- Einstellungen ----
+const FUSSWEG = 9;                          // Minuten bis zum Bahnsteig
+const LINIEN = ["S12", "S19"];
+const HALT = "de-DELFI_de:05315:13701";     // Köln-Lövenich Bf
+const ABRUF_SEK = 60;                       // Quelle aktualisiert selbst nur ca. 1x pro Minute
+const ANZAHL = 5;                           // Bahnen in der Liste
+// -----------------------
+const URL_API = "https://api.transitous.org/api/v6/stoptimes?" +
+  new URLSearchParams({stopId: HALT, n: 30, mode: "SUBURBAN"});
+const $ = id => document.getElementById(id), MIN = 60000;
+let zuege = null, stand = 0, fehler = false, laeuft = false;
+
+const uhr = t => new Date(t).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin"});
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function lesen(json) {
+  return json.stopTimes
+    // Richtung Köln = Endstation liegt östlich von Lövenich
+    .filter(s => LINIEN.includes(s.displayName) && s.tripTo.lon > s.place.lon)
+    .map(s => ({
+      linie: s.displayName,
+      ziel: s.headsign.replace(/,?\s*Bf$/, ""),
+      soll: Date.parse(s.place.scheduledDeparture),
+      ist: Date.parse(s.place.departure),
+      live: s.realTime,
+      aus: s.cancelled || s.tripCancelled || s.place.cancelled
+    }))
+    .sort((a, b) => a.ist - b.ist);
+}
+
+async function laden() {
+  if (laeuft || document.hidden) return;
+  laeuft = true;
+  const ab = new AbortController(), t = setTimeout(() => ab.abort(), 15000);
+  try {
+    const r = await fetch(URL_API, {signal: ab.signal, cache: "no-store", referrerPolicy: "no-referrer-when-downgrade"});
+    if (!r.ok) throw new Error(r.status);
+    zuege = lesen(await r.json());
+    stand = Date.now(); fehler = false;
+  } catch (e) { fehler = true; }
+  clearTimeout(t); laeuft = false;
+  zeigen();
+}
+
+function zeile(z, sub) {
+  const plus = Math.round((z.ist - z.soll) / MIN);
+  const zeit = z.aus ? `<s>${uhr(z.soll)}</s>`
+    : plus ? `<s>${uhr(z.soll)}</s><span class="late">${uhr(z.ist)}</span>` : uhr(z.ist);
+  return `<div class="train"><span class="badge ${z.linie}">${z.linie}</span>
+    <span class="dest">${esc(z.ziel)}<span class="sub">${sub}</span></span><span class="time">${zeit}</span></div>`;
+}
+
+function zeigen() {
+  const jetzt = Date.now();
+  $("clock").textContent = uhr(jetzt);
+  $("stand").textContent = stand ? `Stand ${uhr(stand)}, ${FUSSWEG} Min. Fußweg` : "";
+  $("msg").textContent = fehler ? (zuege ? `Gerade keine Verbindung. Zeiten von ${uhr(stand)}.` : "Abfahrten konnten nicht geladen werden. Nächster Versuch gleich.") : "";
+  if (!zuege) { if (fehler) $("hero").innerHTML = ""; return; }
+
+  const rest = z => z.ist - FUSSWEG * MIN - jetzt;          // Zeit bis zum Losgehen
+  const da = zuege.filter(z => z.ist > jetzt);
+  const next = da.find(z => !z.aus && rest(z) > -MIN);      // 1 Minute Kulanz
+  const hero = $("hero");
+  if (next) {
+    const m = Math.floor(rest(next) / MIN), los = uhr(next.ist - FUSSWEG * MIN);
+    hero.className = m < 1 ? "now" : "";
+    hero.innerHTML = (m < 1 ? `<p class="lead">Um die nächste zu kriegen</p><p class="big">Jetzt los</p>`
+      : m > 90 ? `<p class="lead">Losgehen um</p><p class="big">${los}</p>`
+      : `<p class="lead">Losgehen in</p><p class="big">${m} Min.</p>`)
+      + zeile(next, next.live ? "Livedaten" : "nur Fahrplan");
+  } else {
+    hero.className = "";
+    hero.innerHTML = `<p class="lead">Gerade keine erreichbare S12 oder S19 gefunden.</p>`;
+  }
+  const liste = da.filter(z => z !== next).slice(0, ANZAHL);
+  $("list").hidden = !liste.length;
+  $("list").innerHTML = liste.map(z => {
+    const weg = rest(z) <= -MIN;
+    const sub = z.aus ? `<span class="late">Fällt aus</span>` : weg ? "Schaffst du nicht mehr"
+      : `Losgehen um ${uhr(z.ist - FUSSWEG * MIN)}${z.live ? "" : ", nur Fahrplan"}`;
+    return `<li class="${weg && !z.aus ? "gone" : ""}">${zeile(z, sub)}</li>`;
+  }).join("");
+}
+
+// Auf GitHub Pages automatisch auf den Quellcode verlinken
+const gh = location.hostname.match(/^(.+)\.github\.io$/);
+if (gh) $("repo").innerHTML = ` · <a href="https://github.com/${gh[1]}/${location.pathname.split("/")[1]}">Quellcode und Kontakt</a>`;
+
+zeigen(); laden();
+setInterval(zeigen, 5000);
+setInterval(laden, ABRUF_SEK * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { zeigen(); laden(); } });
+</script>
+</body>
+</html>
